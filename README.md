@@ -106,3 +106,7 @@ n78+n78
 only display the live primary and secondary carriers, including band, bandwidth, MIMO layer count, MCS, and signal values. They do not force the network to schedule aggregation.
 
 The important limitation is that this package enables the modem’s capability and provides the correct band configuration, but the actual number of PCC/SCC carriers and the active aggregation combination are still controlled by the base station. The code itself marks 'caFieldValidated' and 'rootCauseRepairProven' as false, so the implementation should be described as 'enabling and validating the aggregation configuration,' not as guaranteeing that carrier aggregation will always be active.
+
+
+https://github.com/ling3101885821-jpg/netgear-mr-custom-firmware
+https://github.com/ling3101885821-jpg/NETGEAR-MR7400-OpenWrt

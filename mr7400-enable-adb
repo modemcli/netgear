@@ -1,0 +1,99 @@
+#!/bin/sh
+# MR7400: late USB ADB enablement, retaining the stock early USB boot path.
+# Invoke in the background after normal boot. --check performs no USB writes.
+set -u
+umask 077
+G=/sys/kernel/config/usb_gadget/g1
+ORIGINAL=/sbin/usb/compositions/netgear
+STATUS=/tmp/mr7400-adb-status
+LOCK=/tmp/mr7400-adb-enable.lock
+MODE=${1:-enable}
+case "$MODE" in enable|--check) ;; *) echo 'Usage: mr7400-enable-adb [--check]'; exit 2;; esac
+note() { printf '%s\n' "$*"; printf '%s\n' "$*" > "$STATUS"; }
+mkdir "$LOCK" 2>/dev/null || { echo 'ADB helper already running'; exit 0; }
+trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
+ready() {
+ [ -r "$ORIGINAL" ] && [ -d "$G/functions/ffs.adb" ] || return 1
+ [ -e /dev/usb-ffs/adb/ep1 ] && [ -e /dev/usb-ffs/adb/ep2 ] || return 1
+ UDC=$(cat "$G/UDC" 2>/dev/null)
+ [ -n "$UDC" ] || return 1
+ PIDS=$(pidof adbd) || return 1
+ [ -n "$PIDS" ] || return 1
+ for PID in $PIDS; do
+  awk '/^Uid:/ { found=1; if ($2 != 0) bad=1 } END { exit (!found || bad) }' "/proc/$PID/status" || return 1
+ done
+ return 0
+}
+COUNT=0
+while ! ready; do
+ COUNT=$((COUNT + 1))
+ [ "$COUNT" -lt 90 ] || { note 'not-ready: original USB left unchanged'; exit 1; }
+ sleep 1
+done
+VID=$(cat "$G/idVendor")
+PRODUCT=$(cat "$G/idProduct")
+case "$VID:$PRODUCT" in
+ 0x0846:0x68e2|0x0846:0x68E2)
+  case "$(readlink "$G/configs/c.1/f4" 2>/dev/null)" in *ffs.adb) note 'enabled: existing 68E2 ADB binding'; exit 0;; esac
+  note 'unexpected 68E2 layout: left unchanged'; exit 1;;
+ 0x0846:0x68e1|0x0846:0x68E1) ;;
+ *) note 'unexpected USB identity: left unchanged'; exit 1;;
+esac
+COMP=$(/usr/bin/ud_getusbinfo COMPSTR) || { note 'cannot read original composition'; exit 1; }
+case "$COMP" in *MHS68E1*) ;; *) note 'unexpected composition: left unchanged'; exit 1;; esac
+D=$(mktemp -d /tmp/mr7400-adb.XXXXXX) || exit 1
+cp "$ORIGINAL" "$D/original" || exit 1
+awk '
+ /^[ \t]*run_68E1 \$udcname &[ \t]*$/ { sub("run_68E1", "run_configfs"); changed++ }
+ { print }
+ END { if (changed != 1) exit 1 }
+' "$ORIGINAL" > "$D/adb-composition" || { note 'original script changed: left unchanged'; exit 1; }
+sh -n "$D/adb-composition" || exit 1
+if [ "$MODE" = '--check' ]; then
+ note 'preflight-ok: root adbd, endpoints, stock composition, and patch verified'
+ exit 0
+fi
+restore_original() {
+ mkdir "$D/restoring" 2>/dev/null || return 0
+ note 'rollback: restoring original 68E1 USB'
+ printf '\n' > "$G/UDC"
+ sh "$D/original" n 0 y >> "$D/rollback.log" 2>&1
+ sleep 3
+ if [ "$(cat "$G/UDC" 2>/dev/null)" = "$UDC" ]; then
+  case "$(cat "$G/idProduct" 2>/dev/null)" in
+   0x68e1|0x68E1) note 'restored: original 68E1 USB'; touch "$D/settled"; return 0;;
+  esac
+ fi
+ note 'rollback-incomplete: inspect USB and reboot to stock early USB setup'
+ return 1
+}
+# Independent recovery if the main helper exits unexpectedly after unbinding.
+(
+ sleep 45
+ [ -e "$D/settled" ] || restore_original
+) > "$D/watchdog.log" 2>&1 < /dev/null &
+note 'switching: late 68E2 ADB enablement'
+if ! printf '\n' > "$G/UDC"; then
+ touch "$D/settled"
+ note 'unbind failed: original USB left unchanged'
+ exit 1
+fi
+sh "$D/adb-composition" n 0 y > "$D/switch.log" 2>&1
+COUNT=0
+while [ "$COUNT" -lt 15 ]; do
+ sleep 1
+ COUNT=$((COUNT + 1))
+ BOUND=$(cat "$G/UDC" 2>/dev/null)
+ PRODUCT=$(cat "$G/idProduct" 2>/dev/null)
+ LINK=$(readlink "$G/configs/c.1/f4" 2>/dev/null)
+ case "$PRODUCT:$LINK" in
+  0x68e2:*ffs.adb|0x68E2:*ffs.adb)
+   if [ "$BOUND" = "$UDC" ] && ready; then
+    touch "$D/settled"
+    note 'enabled: root adbd with 68E2 USB bound'
+    exit 0
+   fi;;
+ esac
+done
+restore_original
+exit 1

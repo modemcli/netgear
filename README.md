@@ -1,6 +1,10 @@
 # netgear unlock and carrier aggregation research
 # Netgear MR7400 ADB Enablement
 
+Open ADB and Modem port use this CWE files which leak from internet:
+https://mega.nz/file/bGwghKoL#_lChYfQRm9jcDHKF0G7vxAh8YP3Ve-gYh5uB_F1rG-U
+
+Research on why ADB can be enabled from rootfs files:
 ## File Placement
 
 Add the ADB helper script to:
